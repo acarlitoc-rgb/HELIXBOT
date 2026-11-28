@@ -59,6 +59,11 @@ class ScreenBot : Service() {
     private var lvl = 0.38f
     private var W = 0
     private var H = 0
+    private var gain = 0.9f
+    private val prev = IntArray(200)
+    private var pending = 0f
+    private var lastSign = 1
+    private var n = 0
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -72,6 +77,7 @@ class ScreenBot : Service() {
             .getMediaProjection(i!!.getIntExtra("code", 0), i.getParcelableExtra<Intent>("data")!!)
         mp.registerCallback(object : MediaProjection.Callback() { override fun onStop() { stopSelf() } }, h)
         proj = mp
+        gain = getSharedPreferences("bot", 0).getFloat("gain", 0.9f)
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
@@ -111,7 +117,15 @@ class ScreenBot : Service() {
                 status.text = if (on) "🤖 Jogando…" else "🤖 Helix Bot · Parado"
             }
         }
-        l.addView(status)
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val fechar = Button(this).apply {
+            text = "✕ Fechar"; isAllCaps = false; setTextColor(Color.WHITE); textSize = 13f
+            background = GradientDrawable().apply { setColor(0xFFDC2626.toInt()); cornerRadius = dp(10).toFloat() }
+            setOnClickListener { stopSelf() }
+        }
+        top.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(fechar, LinearLayout.LayoutParams(-2, dp(38)))
+        l.addView(top)
         l.addView(strip, LinearLayout.LayoutParams(-1, dp(18)).apply { topMargin = dp(8) })
         l.addView(TextView(this).apply { text = "Altura da leitura (linha verde)"; setTextColor(0xFF9CA3AF.toInt()); textSize = 12f })
         l.addView(sb)
@@ -146,7 +160,7 @@ class ScreenBot : Service() {
     }
 
     private fun find(strict: Boolean): Int? {
-        for (d in 0..100) for (s in intArrayOf(-1, 1)) {
+        for (d in 0..100) for (s in if (lastSign > 0) intArrayOf(-1, 1) else intArrayOf(1, -1)) {
             val i = 100 + s * d
             if (i < 0 || i > 199) continue
             if ((if (strict) row[i] == 0 else row[i] != 2) && ok(i)) return i
@@ -165,14 +179,39 @@ class ScreenBot : Service() {
         }
         img.close()
         strip.d = row; strip.invalidate()
+        val busy = BotAccessibility.busy
+        if (pending != 0f && !busy) { learn(); pending = 0f; return }
         val best = find(true) ?: find(false)
-        val dx = if (best == null) 0f else (100 - best) * (W / 200f) * 0.9f
-        if (abs(dx) < 6f) status.text = "🤖 Na posição ✅"
-        else {
-            val a = BotAccessibility.i
-            if (a == null) status.text = "Ative a acessibilidade"
-            else { status.text = "🤖 Girando…"; a.drag(W / 2f, H * 0.65f, dx.coerceIn(-W * 0.4f, W * 0.4f)) }
+        val need = if (best == null) 0f else (100 - best) * (W / 200f)
+        if (abs(need) < 8f) { status.text = "🤖 Na posição ✅ · 🧠 ${"%.2f".format(gain)}"; return }
+        val a = BotAccessibility.i
+        if (a == null) { status.text = "Ative a acessibilidade"; return }
+        if (busy) return
+        lastSign = if (need > 0) 1 else -1
+        val px = (need * gain).coerceIn(-W * 0.3f, W * 0.3f)
+        row.copyInto(prev)
+        pending = px / (W / 200f)
+        status.text = "🤖 Girando… 🧠 ${"%.2f".format(gain)} ($n)"
+        a.drag(W / 2f, H * 0.65f, px)
+    }
+
+    // Aprende: compara a faixa antes e depois do arrasto para descobrir quanto (e para que lado) a torre realmente girou
+    private fun learn() {
+        var bestS = 0; var bestE = Int.MAX_VALUE; var e0 = 0
+        for (s in -70..70) {
+            var e = 0; var cnt = 0
+            for (i in 0 until 200) { val j = i - s; if (j in 0..199) { if (row[i] != prev[j]) e++; cnt++ } }
+            e = e * 200 / cnt
+            if (s == 0) e0 = e
+            if (e < bestE) { bestE = e; bestS = s }
         }
+        val c = pending
+        if (abs(c) < 8f || bestE > 60 || e0 - bestE < 15) return
+        val k = bestS / c
+        if (abs(k) < 0.05f) return
+        gain = (0.7f * gain + 0.3f * (1f / k)).coerceIn(-4f, 4f)
+        n++
+        getSharedPreferences("bot", 0).edit().putFloat("gain", gain).apply()
     }
 
     override fun onDestroy() {

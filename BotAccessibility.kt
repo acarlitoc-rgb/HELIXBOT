@@ -21,8 +21,9 @@ class BotAccessibility : AccessibilityService() {
         if (busy) return
         busy = true
         val p = Path().apply { moveTo(x, y); lineTo(x + dx, y) }
+        val dur = (30 + kotlin.math.abs(dx) / 12f).toLong()
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0, 90)).build()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, dur)).build()
         val ok = dispatchGesture(g, object : GestureResultCallback() {
             override fun onCompleted(d: GestureDescription?) { busy = false }
             override fun onCancelled(d: GestureDescription?) { busy = false }
